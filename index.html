@@ -489,11 +489,11 @@ async function dlStart(lat,lon,rKm){
  Object.assign(DL,{run:true,done:0,total:p.length,fail:0,cancel:false,msg:'',zm});let i=0;
  const w=async()=>{while(!DL.cancel&&i<p.length){const[z,x,y]=p[i++],k=z+'/'+x+'/'+y;
   try{const rec=await tGet(k);if(rec&&rec.b){if(rec.a){rec.a=0;await tPut(k,rec)}}else{await fetchTile(z,x,y,k,0);await sleep(30)}}
-  catch(e){DL.fail++;if(e&&(e.st==429||e.st==403||e.st==401)){DL.cancel=true;DL.msg='Accès refusé par le serveur de cartes'}else if(DL.fail>30&&DL.fail>DL.done*.4){DL.cancel=true;DL.msg='Réseau indisponible'}}
+  catch(e){DL.fail++;DL.err=e&&e.st?'HTTP '+e.st:'réseau ou CORS bloqué';if(e&&(e.st==429||e.st==403||e.st==401)){DL.cancel=true;DL.msg='Serveur de cartes : accès refusé ('+DL.err+')'}else if(DL.fail>=8&&DL.fail>DL.done*.4){DL.cancel=true;DL.msg='Échec du téléchargement : '+DL.err}}
   DL.done++}};
- await Promise.all([w(),w(),w(),w()]);DL.run=false;DL.end=Date.now();
+ await Promise.all([w(),w(),w(),w()]);DL.run=false;DL.end=Date.now();if(!DL.msg&&DL.fail)DL.msg=DL.fail+' tuiles en échec ('+DL.err+')';
  if(!DL.cancel)SS('c207mpdl',JSON.stringify({lat,lon,r:rKm,n:p.length,ts:Date.now()}));
- await refresh();dirty=1;return true}
+ await refresh();dirty=1;if(MAPW.msg)MAPW.msg(DL.msg||(DL.cancel?'Téléchargement annulé':'Carte téléchargée · '+ST.n+' tuiles'));return true}
 
 /* ---------- API publique ---------- */
 let CF=0;
@@ -503,14 +503,17 @@ const MAPW=window.MAPW={cv,on:false,dl:DL,opt:O,feed,spd:null,
  pos:()=>P.fix||last?{lat:dp.lat,lon:dp.lon,fix:P.fix}:null,
  label:()=>DL.run?Math.round(DL.done/Math.max(1,DL.total)*100)+' %':ST.n?fmtMB(ST.b):'Aucune',
  items(){const cf=CF&&Date.now()-CF<4000;return[
-  ['Télécharger la zone',DL.run?Math.round(DL.done/Math.max(1,DL.total)*100)+' %':O.rad+' km','mapdl'],
+  ['Télécharger la zone',DL.run?Math.round(DL.done/Math.max(1,DL.total)*100)+' %':DL.msg&&!DL.cancel?'Échec':DL.msg?'Erreur':O.rad+' km','mapdl'],
   ['Rayon de la zone',O.rad+' km','mapr'],
   ['Orientation',O.north?'Nord en haut':'Cap en haut','mapn'],
   ['Espace utilisé',ST.n?fmtMB(ST.b)+' · '+ST.n+' tuiles':'Aucune carte','mapst'],
   [cf?'Appuyer encore pour effacer':'Effacer les cartes',cf?'OK':'','mapdel']]},
  act(j){
   if(j==0){if(DL.run){DL.cancel=true;return'Téléchargement annulé'}
-   const p=this.pos();if(!p)return'Position GPS indisponible';if(!navigator.onLine)return'Pas de connexion';dlStart(p.lat,p.lon,O.rad);return'Téléchargement de la zone…'}
+   if(!navigator.onLine)return'Pas de connexion';
+   const p=this.pos();if(p){dlStart(p.lat,p.lon,O.rad);return'Téléchargement de la zone…'}
+   this.locate((c)=>{const t=MAPW.msg||(()=>{});if(c){dlStart(c.latitude,c.longitude,O.rad);t('Téléchargement de la zone…')}else t(perm=='denied'?'Localisation refusée : autorise-la pour cette page':'GPS indisponible ici · utilise le panneau de test')});
+   return'Recherche de la position…'}
   if(j==1){O.rad=RADS[(RADS.indexOf(O.rad)+1)%RADS.length];SS('c207mprad',O.rad);return null}
   if(j==2){O.north=!O.north;SS('c207mpn',O.north?1:0);dirty=1;return null}
   if(j==3){refresh();return null}
@@ -530,7 +533,7 @@ const MAPW=window.MAPW={cv,on:false,dl:DL,opt:O,feed,spd:null,
 <label>Vitesse du trajet simulé (km/h) <input type="number" id="mp_kmh" value="60" min="10" max="180" step="10"></label>
 <label>Rayon à télécharger <select id="mp_r">${RADS.map(r=>`<option${r==O.rad?' selected':''}>${r}</option>`).join('')}</select> km</label>
 <p id="mp_est" style="margin:4px 0;opacity:.8"></p>
-<div class="chips"><button id="mp_dl">Télécharger la zone</button><button id="mp_del">Effacer les cartes</button></div>
+<div class="chips"><button id="mp_dl">Télécharger la zone</button><button id="mp_del">Effacer les cartes</button><button id="mp_test">Tester le serveur</button></div>
 <div style="height:6px;border-radius:3px;background:#1d2a3d;overflow:hidden;margin:6px 0"><i id="mp_bar" style="display:block;height:100%;width:0;background:#3a9bff"></i></div>
 <p id="mp_st" style="margin:4px 0;opacity:.85"></p>
 <label style="display:block">Source des tuiles <input type="text" id="mp_url" value="${O.url.replace(/"/g,'&quot;')}" style="width:100%;box-sizing:border-box;padding:6px 8px;background:#0c1522;color:#fff;border:1px solid #2a3b55;border-radius:8px;font-size:12px"></label>
@@ -542,10 +545,11 @@ const MAPW=window.MAPW={cv,on:false,dl:DL,opt:O,feed,spd:null,
   $('#mp_sim').onclick=()=>{if(MAPW.sim.on()){MAPW.sim.stop();$('#mp_sim').textContent='Simuler un trajet'}else{const[a,b]=ll();MAPW.sim.start(a,b,+$('#mp_kmh').value||60);$('#mp_sim').textContent='Arrêter la simulation'}};
   $('#mp_r').onchange=()=>{O.rad=+$('#mp_r').value;SS('c207mprad',O.rad);est()};['#mp_la','#mp_lo'].forEach(s=>$(s).oninput=est);
   $('#mp_dl').onclick=()=>{if(DL.run){DL.cancel=true;return}const[a,b]=ll();if(!isFinite(a)||!isFinite(b))return;dlStart(a,b,+$('#mp_r').value)};
+  $('#mp_test').onclick=()=>{const[a,b]=ll(),z=10,n=Math.pow(2,z),x=Math.floor((b+180)/360*n),y=Math.floor(wy(a,z)/TS);d._t='Test…';fetch(turl(z,x,y),{mode:'cors',credentials:'omit'}).then(r=>r.blob().then(bl=>{d._t=r.ok?'Serveur OK ('+bl.size+' octets)':'Serveur : HTTP '+r.status})).catch(e=>{d._t='Échec : réseau ou CORS bloqué ('+(e&&e.message||e)+') · en ligne : '+navigator.onLine})};
   $('#mp_del').onclick=()=>{MAPW.act(4);MAPW.act(4)};
   $('#mp_url').onchange=()=>{const v=$('#mp_url').value.trim()||DEF_URL;O.url=v;SS('c207mpurl',v);IM.clear();FAIL.clear();dirty=1};
   setInterval(()=>{if(!d.offsetParent)return;$('#mp_bar').style.width=(DL.run||DL.done?Math.round(DL.done/Math.max(1,DL.total)*100):0)+'%';$('#mp_dl').textContent=DL.run?'Annuler le téléchargement':'Télécharger la zone';
-   $('#mp_st').textContent=(DL.run?`Téléchargement : ${DL.done}/${DL.total}`+(DL.fail?` · ${DL.fail} échecs`:''):DL.msg?DL.msg:'')+(DL.run||DL.msg?' — ':'')+(ST.n?`${ST.n} tuiles en cache · ${fmtMB(ST.b)}`:'Aucune carte en cache')},600);
+   $('#mp_st').textContent=(d._t?d._t+' — ':'')+(DL.run?`Téléchargement : ${DL.done}/${DL.total}`+(DL.fail?` · ${DL.fail} échecs`:''):DL.msg?DL.msg:'')+(DL.run||DL.msg?' — ':'')+(ST.n?`${ST.n} tuiles en cache · ${fmtMB(ST.b)}`:'Aucune carte en cache')},600);
   est();return d}};
 refresh();
 })();
@@ -1019,7 +1023,7 @@ cluster.tap=e=>{if(!M)return;const tb=e.target.closest('.tb'),r=e.target.closest
   if(M.lv==2){M.j=i;if(M.l=='color')setCol(i);if(M.l=='bgcol')bgApply(i)}else{M.lv=1;M.i=i}
   btn('ok')}};
 setInterval(()=>{if(M&&!M.ed&&M.lv<2&&(M.t==2||M.t==3)){const e=$('#inf');if(e)e.innerHTML=info(M.t)}},500);
-cluster.btn=btn;cluster.mapPos=(la,lo,hd,kmh,ac)=>MAPW.feed(la,lo,hd,kmh==null?null:kmh/3.6,ac);MAPW.spd=()=>D.spd;
+cluster.btn=btn;cluster.mapPos=(la,lo,hd,kmh,ac)=>MAPW.feed(la,lo,hd,kmh==null?null:kmh/3.6,ac);MAPW.spd=()=>D.spd;MAPW.msg=toast;
 setInterval(()=>{if(M&&M.lv==2&&M.l=='maps'&&(MAPW.dl.run||Date.now()-MAPW.dl.end<2000))show()},900);
 const GR=[8.9,16.5,25.9,36.4,46.7],UPN=[0,1100,1200,1300,1400],LUG=[0,900,1000,1150,1300],gb=document.createElement('div');gb.id='gear';gb.innerHTML='<u></u><b>1</b><i></i>';$('#stage').appendChild(gb);
 function slideGear(o,n){try{const b=gb.querySelector('b'),d=n>o?1:-1,gh=b.cloneNode(true);gh.textContent=o;gh.style.cssText='position:absolute;left:0;right:0;top:0;text-align:center';gb.appendChild(gh);
